@@ -132,4 +132,53 @@ func (c *ComponentType) Shutdown() {
 
 ## State
 
+It is assumed that component fields other than ports describe its state. They can be of any type, either exported or private, GoFlow doesn't care about it. The following example demonstrates a component with several state fields:
+
+```go
+type StateExample struct {
+	flow.Component
+
+	// ports
+	In1 <-chan Envelope // inport
+	In2 <-chan Stamp    // inport
+	Out chan<- Letter   // outport
+
+	// state
+	counter int       // private field
+	buffer  [32]Stamp // private field
+	Status  string    // public field
+}
+```
+
 ### Thread-safety
+
+Event handlers are invoked asynchronously and this may lead to race conditions and unexpected program behavior if they modify state fields of the process.
+
+GoFlow provides a built-in mechanism to make state modification thread-safe. If a component contains StateLock field of *sync.Mutex type, GoFlow will automatically lock it before an event handler is called and unlock it after event handler returns. Let's add a StateLock to the previous example:
+
+```go
+import "sync"
+
+type StateExample struct {
+	flow.Component
+
+	// ports
+	In1 <-chan Envelope // inport
+	In2 <-chan Stamp    // inport
+	Out chan<- Letter   // outport
+
+	// lock
+	StateLock *sync.Mutex
+
+	// state
+	counter int       // private field
+	buffer  [32]Stamp // private field
+	Status  string    // public field
+}
+
+func (p *StateExample) OnIn2(s Stamp) {
+	// We can safely modify fields here
+	p.buffer = append(p.buffer, s)
+	p.counter++
+}
+```
