@@ -108,6 +108,34 @@ This feature allows you to build reusable composite components and design comple
 
 ## Behavior
 
+Top-level networks are started with flow.RunNet() call:
+
+```go
+flow.RunNet(net)
+```
+
+This call is non-blocking, so the caller routine continues to execute as soon as the network is initialized. Like components, networks must be passed by pointer.
+
+Networks don't react to data on their ports but they can react to start and finish events.
+
 ### Initialization
 
+You can define code that should be run before the network starts all of its processes by implementing flow.Initializable interface:
+
+```go
+func (n *SimpleGraph) Init() {
+	// Your initialization code here
+}
+```
+
 ### Finalization
+
+The network stops when all of its processes stop. Usually it happens this way: the outer world closes network's input ports, the components close their output ports and stop causing downstream components to do the same. When the network receives shutdown notifications from all of its processes, it shuts down in its turn. If flow.Finalizable interface is implemented, it calls the Finish() function first:
+
+```go
+func (n *SimpleGraph) Finish() {
+	// Your finalization code here
+}
+```
+
+Then it notifies parent network (if it is a subnet) and halts.
