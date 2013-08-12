@@ -55,10 +55,18 @@ After a process has been added to a network, it starts to "belong" to it. A proc
 Once processes have been added to a graph, they should be connected to each other using Connect() method:
 
 ```go
-n.Connect("senderProc", "senderPort", "receiverProc", "receiverPort", make(chan ElementType))
+n.Connect("senderProc", "senderPort", "receiverProc", "receiverPort")
 ```
 
-The first 2 arguments are the name of the sender process in the network and the name of its outport that sends data. Next 2 arguments are the name of the receiver process in the network and the name of its inport which receives data. The 5th argument creates a physical channel between them.
+The first 2 arguments are the name of the sender process in the network and the name of its outport that sends data. Next 2 arguments are the name of the receiver process in the network and the name of its inport which receives data.
+
+By default a connection created in the above way is unbuffered. Unbuffered channels are fine if the network runs in Asynchronous mode (which is the default in GoFlow) but if the network is switched to Synchronous mode or if you want to tweak performance by playing with buffer size, you can create a connection using a channel of custom buffer size:
+
+```go
+n.ConnectBuf("senderProc", "senderPort", "receiverProc", "receiverPort", make(chan ElementType, bufferSize))
+```
+
+Where bufferSize is an integer. For unbuffered channels bufferSize == 0. The default buffer size used by Connect() method can be changed using `flow.DefaultBufferSize` variable.
 
 _It is required that sender outport, receiver inport and the connection channel have the same underlying element type._ Channel directions may be different (sender port can be send-only or bidirectional, receiver port can be receive-only or bidirectional, connection channel must be bidirectional), but the elements must be of the same type.
 
