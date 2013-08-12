@@ -150,11 +150,13 @@ type StateExample struct {
 }
 ```
 
-### Thread-safety
+## Thread-safety
 
-Event handlers are invoked asynchronously and this may lead to race conditions and unexpected program behavior if they modify state fields of the process.
+In GoFlow Event handlers are invoked asynchronously by default and this may lead to race conditions and unexpected program behavior if they modify state fields of the process or access external resources such as disk, console or network.
 
-GoFlow provides a built-in mechanism to make state modification thread-safe. If a component contains StateLock field of *sync.Mutex type, GoFlow will automatically lock it before an event handler is called and unlock it after event handler returns. Let's add a StateLock to the previous example:
+### State lock
+
+GoFlow provides a built-in mechanism to make state modification thread-safe for asynchronous processes. If a component contains StateLock field of *sync.Mutex type, GoFlow will automatically lock it before an event handler is called and unlock it after event handler returns. Let's add a StateLock to the previous example:
 
 ```go
 import "sync"
@@ -181,4 +183,26 @@ func (p *StateExample) OnIn2(s Stamp) {
 	p.buffer = append(p.buffer, s)
 	p.counter++
 }
+```
+
+### Synchronous mode
+
+Instead of adding a mutex you could stop multiple goroutines from modifying internal state of the process or external resources by switching the process into Synchronous mode. In Synchronous mode a process runs in a single goroutine and when a new input arrives the process finishes handling previous one before starting to handle a new input.
+
+To switch a single component instance into Synchronous mode you need to modify Mode property of contained flow.Component:
+
+```go
+printer := new(Printer)
+// Switching the printer to Sync mode so it doesn't race for the output stream
+printer.Component.Mode = flow.ComponentModeSync
+```
+
+You can also switch the entire network into Synchronous mode by modifying the `DefaultComponentMode` variable before running the network:
+
+```go
+net := NewApp()
+// Switching to Sync by default
+flow.DefaultComponentMode = flow.ComponentModeSync
+// Running the net and all of its processes in Synchronous mode
+flow.RunNet(net)
 ```
