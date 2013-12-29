@@ -150,13 +150,45 @@ type StateExample struct {
 }
 ```
 
-## Thread-safety
+## Concurrency
+
+GoFlow supports 3 different concurrency models for its components out of the box:
+* Asynchronous unbounded processing (like in Actor model). This is the default. Each time a new input arrives at a process, it spawns a new goroutine to handle it asynchronously.
+* Synchronous processing (like in Flow-based programming). Each process uses only 1 goroutine for all input reactions, so it can only process one input at a time. In this case processing is more deterministic, but processing order is still not 100% guaranteed because of the non-deterministic nature of Go's channels.
+* Pool of workers (like in Thread pool pattern). Each process runs a specific number of worker goroutines which compete for input and process it concurrently. This is async and non-deterministic, but has limited concurrency compared to Async mode.
+
+To switch concurrency mode on a process level, you can specify it via `Component`'s `Mode` property:
+
+```go
+// Switching a specific process to sync
+proc := new(SomeProcessor)
+proc.Component.Mode = flow.ComponentModeSync
+
+// Turning a specific process into a pool
+crew := new(SomeProcessor)
+crew.Component.Mode = flow.ComponentModePool
+crew.Component.PoolSize = 8 // 8 workers in the crew
+```
+
+`PoolSize` is required to be from 2 to 255 in Pool mode. If `PoolSize` is 0, then it is switched to Async mode. If `PoolSize` is 1 then it acts like a Sync process.
+
+You can also switch the default mode from Async to Sync for entire network by overwriting `flow.DefaultComponentMode` variable:
+
+```go
+net := NewApp()
+// Switching to Sync by default
+flow.DefaultComponentMode = flow.ComponentModeSync
+// Running the net and all of its processes in Synchronous mode
+flow.RunNet(net)
+```
+
+## Internal state and thread-safety
 
 In GoFlow Event handlers are invoked asynchronously by default and this may lead to race conditions and unexpected program behavior if they modify state fields of the process or access external resources such as disk, console or network.
 
 ### State lock
 
-GoFlow provides a built-in mechanism to make state modification thread-safe for asynchronous processes. If a component contains StateLock field of *sync.Mutex type, GoFlow will automatically lock it before an event handler is called and unlock it after event handler returns. Let's add a StateLock to the previous example:
+GoFlow provides a built-in mechanism to make state modification thread-safe for asynchronous processes. If a component contains `StateLock` field of `*sync.Mutex` type, GoFlow will automatically lock it before an event handler is called and unlock it after event handler returns. Let's add a `StateLock` to the previous example:
 
 ```go
 import "sync"
