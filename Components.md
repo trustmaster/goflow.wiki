@@ -39,6 +39,69 @@ Early implementations of GoFlow also supported another event on outports - _outg
 
 Events are independent, except for the fact that no packets can be received on an already closed port. Events on the same port are independent, as well as the events on different ports.
 
+### Array ports
+
+Array ports can attach multiple connection, and make each connection accessible by the component independently via its numeric index. Typical use case for array ports is routing.
+
+In GoFlow array ports are defined as arrays of `chan` type. Here is a very simple example of a Router component which takes a string from index `k` of its inport and sends it to index `Len(inputs) - k`:
+
+```go
+type Router struct {
+	In  [](<-chan string) // Array input port, accessible via index
+	Out [](chan<- string) // Array output port, accessible via index
+}
+
+func (c *Router) Process() {
+	// Waitgroup is needed to shutdown gracefully when all inputs are closed
+	wg := new(sync.WaitGroup)
+	l := len(c.In)
+
+	for k, ch := range c.In {
+		wg.Add(1)
+
+		go func(k int, ch <-chan string) {
+			// Each goroutine listens on one channel in the array
+			for s := range ch {
+
+				c.Out[l-k] <- s
+			}
+
+			close(c.Out[l-k])
+			wg.Done()
+		}(k, ch)
+	}
+
+	wg.Wait()
+}
+```
+
+Of course, array ports can be used just for input, or just for output, not necessarily together.
+
+On a network level, array ports are accessible via `PortName[index]` syntax:
+
+```go
+err := n.Connect("sender", "Out", "router", "In[3]")
+```
+
+### Map ports
+
+Similar to array ports, map ports allow for arbitrary number of inputs/outputs and addressing an individual connection. Unlike array ports, map ports use string indexes.
+
+Here is an example router component definition using map ports:
+
+```go
+type Router struct {
+	In  map[string]<-chan Message
+	Out map[string]chan<- Message
+}
+```
+
+Process function of such a component can access individual input or output connections using a string index. On a network level, the syntax is similar to array ports, but values can be non-numeric. Example:
+
+```go
+err := n.Connect("router", "Out[CustomerController]", "customerController", "Req")
+```
+
 ## Process
 
 Components are reusable classes, they don't exist at run time. The actual job is done by their instances called Processes. There can be many processes of the same component like there can be many objects of the same class.
