@@ -6,26 +6,15 @@ Flow-based programming proposes visual representation of graphs over textual. Ea
 
 ## Structure definition
 
-In GoFlow graph structure is defined at run-time using methods of flow.Graph structure. A minimal declaration of a new graph type looks like this:
-
-```go
-type SimpleGraph struct {
-	flow.Graph
-}
-```
-
-Apart from the required flow.Graph composite graphs may contain any other fields but GoFlow runtime doesn't take them into account.
-
-One might ask: if most graphs have same struct type and all the graph nodes and connections are added in functions called at run time, why isn't there just a single Graph class for all the networks that are instantiated from it? The answer is methods. Definition of network structure and reaction of the network to special events is done in its methods and in Go methods are declared for specific types.
+In GoFlow graph structure is defined at run-time using methods of `*goflow.Graph` structure. You don't need to create any specific types for your graphs.
 
 ### Constructor
 
-It is recommended to provide constructor functions for your networks and define (initial) network structure and ports there:
+Network processes, connections, and initial data (IIPs) are defined in the constructor function:
 
 ```go
 func NewSimpleNet() *SimpleGraph {
-	n := new(SimpleGraph)
-	n.InitGraphState() // required! allocates memory
+	n := goflow.NewGraph()
 	// Graph nodes are created here
 	// ...
 	// Connections are made here
@@ -35,8 +24,6 @@ func NewSimpleNet() *SimpleGraph {
 	return n
 }
 ```
-
-Notice that any graph that you define needs to call InitGraphState() method before adding any contents, otherwise you will try to access unallocated memory.
 
 ### Adding processes
 
@@ -60,13 +47,13 @@ n.Connect("senderProc", "senderPort", "receiverProc", "receiverPort")
 
 The first 2 arguments are the name of the sender process in the network and the name of its outport that sends data. Next 2 arguments are the name of the receiver process in the network and the name of its inport which receives data.
 
-By default a connection created in the above way is unbuffered. Unbuffered channels are fine if the network runs in Asynchronous mode (which is the default in GoFlow) but if the network is switched to Synchronous mode or if you want to tweak performance by playing with buffer size, you can create a connection using a channel of custom buffer size:
+By default a connection created in the above way is unbuffered. Such connections are _blocking_ and cannot queue up the packets to be processed. You can specify a custom buffer size for a connection:
 
 ```go
-n.ConnectBuf("senderProc", "senderPort", "receiverProc", "receiverPort", make(chan ElementType, bufferSize))
+n.ConnectBuf("senderProc", "senderPort", "receiverProc", "receiverPort", bufferSize)
 ```
 
-Where bufferSize is an integer. For unbuffered channels bufferSize == 0. The default buffer size used by Connect() method can be changed using `flow.DefaultBufferSize` variable.
+Where bufferSize is an integer. For unbuffered channels bufferSize == 0. The default buffer size used by Connect() method can be changed using `GraphConfig.BufferSize` variable passed to `NewGraph` function.
 
 _It is required that sender outport, receiver inport and the connection channel have the same underlying element type._ Channel directions may be different (sender port can be send-only or bidirectional, receiver port can be receive-only or bidirectional, connection channel must be bidirectional), but the elements must be of the same type.
 
@@ -94,10 +81,12 @@ func main() {
 	net.SetInPort("NetInportName", in)
 	net.SetOutPort("NetOutportName", out)
 	// run the network
-	flow.RunNet(net)
+	wait := goflow.Run(net)
 	// now you can use channels to communicate
 	in <- someValue
+	close(in)
 	result := <-out
+	<-wait
 }
 ```
 
@@ -116,34 +105,12 @@ This feature allows you to build reusable composite components and design comple
 
 ## Behavior
 
-Top-level networks are started with flow.RunNet() call:
+Top-level networks are started with goflow.Run() call:
 
 ```go
-flow.RunNet(net)
+wait := flow.RunNet(net)
 ```
 
 This call is non-blocking, so the caller routine continues to execute as soon as the network is initialized. Like components, networks must be passed by pointer.
 
-Networks don't react to data on their ports but they can react to start and finish events.
-
-### Initialization
-
-You can define code that should be run before the network starts all of its processes by implementing flow.Initializable interface:
-
-```go
-func (n *SimpleGraph) Init() {
-	// Your initialization code here
-}
-```
-
-### Finalization
-
-The network stops when all of its processes stop. Usually it happens this way: the outer world closes network's input ports, the components close their output ports and stop causing downstream components to do the same. When the network receives shutdown notifications from all of its processes, it shuts down in its turn. If flow.Finalizable interface is implemented, it calls the Finish() function first:
-
-```go
-func (n *SimpleGraph) Finish() {
-	// Your finalization code here
-}
-```
-
-Then it notifies parent network (if it is a subnet) and halts.
+The returned value is a channel that is closed when the network shuts down.
