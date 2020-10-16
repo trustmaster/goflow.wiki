@@ -1,17 +1,16 @@
 Components are basic building blocks in flow-based programming. A component is a single entity with a single purpose that processes incoming data and passes the results down the stream.
 
-In GoFlow a component is a struct that contains at least one input port (bidirectional or receive-only channel) and flow.Component prototype:
+In GoFlow a component is a struct that contains at least one input port (bidirectional or receive-only channel):
 
 ```go
 type SimpleComponent struct {
-	flow.Component
 	In   <-chan PacketType
 }
 ```
 
-flow.Component is required to attach components to graphs.
+Can a component have no input ports? In theory yes, but it's not very practical, because in this case a network has no way to signal the process that it has to stop.
 
-## Ports, Events and Handlers
+## Ports and Events
 
 ### Inports and outports
 
@@ -19,7 +18,6 @@ Ports are windows to the outer world for a component. In GoFlow component ports 
 
 ```go
 type PortExample struct {
-	flow.Component
 	Foo <-chan int  // receive-only inport
 	Bar chan<- int  // send-only outport
 	Boo chan string // can be inport or outport
@@ -32,7 +30,7 @@ There are no specific limitations on data types of port channels. This means tha
 
 ### Events
 
-Behavior of a component is driven by events. In GoFlow world an event is when something happens to one of the ports. Currently the following events are supported:
+Behaviour of a component is driven by events. In GoFlow world an event is when something happens to one of the ports. Currently the following events are supported:
 
 * _Incoming packet received_: there is a new information packet (data element) received on an input port.
 * _Connection closed_: the channel associated with inport has been closed by sender or network.
@@ -41,31 +39,96 @@ Early implementations of GoFlow also supported another event on outports - _outg
 
 Events are independent, except for the fact that no packets can be received on an already closed port. Events on the same port are independent, as well as the events on different ports.
 
-### Handlers
-
-Components handle events on their ports using methods. Handler methods are named after ports and events they handle. Depending on type of the event, there are 2 possible method signatures:
-
-```go
-// Incoming packet handler
-func (c *ComponentType) OnPortName(argName ChanElementType)
-
-// Channel close event handler
-func (c *ComponentType) OnPortNameClose()
-```
-
-Where _PortName_ is the name of the port field in ComponentType struct and _ChanElementType_ is the type of the port elements.
-
-Handler functions don't return any values. If they need to yield some results they should send them through outports instead.
-
-Events in GoFlow are asynchronous and handlers are called asynchronously, each handler call in its own goroutine. It means that if 2 packets arrive at inports at the same time, the system will try to handle them concurrently. It also means that if event B happens after event A for a process C, it doesn't mean that C will finish processing them in the same order.
-
-The fact that events on different ports of the same component are independent means that if you need 2 or more inports to be synchronized, you need to provide synchronization yourself (for example, using queues).
-
-## Processes and their lifetime
+## Process
 
 Components are reusable classes, they don't exist at run time. The actual job is done by their instances called Processes. There can be many processes of the same component like there can be many objects of the same class.
 
-### Construction
+Process also is how the component _behaves_.
+
+### Process function
+
+Behaviour of a Component is defined by its Process function. Consider an example:
+
+```go
+type Echo struct {
+	In  <-chan int
+	Out chan<- int
+}
+
+func (c *Echo) Process() {
+	for i := range c.In {
+		c.Out <- i
+	}
+}
+```
+
+In this example we have a simple `Echo` component. Its `Process` function reads incoming packets and sends them to the output port.
+
+Process functions don't return any values. If they need to yield some results they should send them through outports instead.
+
+The order of data processing depends on the logic that is implemented in the process function. By default it's a synchronous reader/writer, but you can use goroutines to implement parallel processing of packets within the same process.
+
+The fact that events on different ports of the same component are independent means that if you need 2 or more inports to be synchronized, you mat need to provide synchronization yourself (for example, using queues).
+
+
+### Processing multiple inputs
+
+The example below is a repeater component that reads two inputs: one tells which word to repeat, another one is the number of times the word needs to be repeated:
+
+```go
+type Repeater struct {
+	Word  <-chan string
+	Times <-chan int
+
+	Words chan<- string
+}
+
+func (c *Repeater) Process() {
+	// Input guard is used to check if inputs on all required ports have arrived
+	guard := goflow.NewInputGuard("word", "times")
+
+	times := 0
+	word := ""
+
+	// The main select-loop
+	for {
+		// select listens on all available inports
+		select {
+		case t, ok := <-c.Times:
+			if ok {
+				// Received data
+				times = t
+				// Calling the function that contains the actual logic
+				c.repeat(word, times)
+			} else if guard.Complete("times") {
+				// ok is false, meaning that the port is closed
+				// guard.Complete() just flags this port as completed
+				return
+			}
+		case w, ok := <-c.Word:
+			if ok {
+				word = w
+				c.repeat(word, times)
+			} else if guard.Complete("word") {
+				return
+			}
+		}
+	}
+}
+
+// repeat contains the actual logic that uses provided inputs
+func (c *Repeater) repeat(word string, times int) {
+	if word == "" || times <= 0 {
+		return
+	}
+
+	for i := 0; i < times; i++ {
+		c.Words <- word
+	}
+}
+```
+
+### Constructor
 
 Processes usually are created using Go's _new()_ function:
 
@@ -86,49 +149,9 @@ func NewCustomType() *CustomType {
 
 Notice that processes are always referenced and passed by pointers. This is a requirement.
 
-### Initialization
+### Initialization and cleanup
 
-Standalone processes (not attached to a network) are started explicitly with a non-blocking flow.RunProc() call:
-
-```go
-flow.RunProc(p)
-```
-
-Normally processes are contained in networks, so networks start their processes themselves and you don't need to call flow.RunProc(). You should only run top-level network for them.
-
-While starting a process will invoke its Init() method if the component implements _flow.Initializable_ interface. So, if you need to run some code right before a process starts listening on its inports, provide such a function:
-
-```go
-func (c *ComponentType) Init() {
-	// Your initialization code here
-}
-```
-
-Initialization handler is not required and is omitted for most components.
-
-### Stopping
-
-In GoFlow processes are persistent and they continue running until all of their input ports are closed. The same is true for networks. Thus you should close all inports of a process or network to shut it down.
-
-### Finalization
-
-Once all inports of a process have been closed, it stops handling incoming packets and proceeds to its finalization routine. Similarly to initialization, it will invoke component's Finish() handler if the component implements flow.Finalizable interface:
-
-```go
-func (c *ComponentType) Finish() {
-	// Your finalization code here
-}
-```
-
-After that it will automatically close all of it outports. This way flow-based networks shut down automatically down the data stream.
-
-If you need to override this behavior and avoid automatic closing of outports, you can define a custom Shutdown() handler for a component:
-
-```go
-func (c *ComponentType) Shutdown() {
-	// Close ports yourself when necessary
-}
-```
+In `v0` branch of GoFlow there were special callbacks for lifecycle management. Starting of `v1` all initialization and cleanup can be added inside of the `Process` function itself, just before or after the main loop that handles input/output.
 
 ## State
 
@@ -136,8 +159,6 @@ It is assumed that component fields other than ports describe its state. They ca
 
 ```go
 type StateExample struct {
-	flow.Component
-
 	// ports
 	In1 <-chan Envelope // inport
 	In2 <-chan Stamp    // inport
@@ -150,91 +171,8 @@ type StateExample struct {
 }
 ```
 
-## Concurrency
+### Thread-safety
 
-GoFlow supports 3 different concurrency models for its components out of the box:
-* Asynchronous unbounded processing (like in Actor model). This is the default. Each time a new input arrives at a process, it spawns a new goroutine to handle it asynchronously.
-* Synchronous processing (like in Flow-based programming). Each process uses only 1 goroutine for all input reactions, so it can only process one input at a time. In this case processing is more deterministic, but processing order is still not 100% guaranteed because of the non-deterministic nature of Go's channels.
-* Pool of workers (like in Thread pool pattern). Each process runs a specific number of worker goroutines which compete for input and process it concurrently. This is async and non-deterministic, but has limited concurrency compared to Async mode.
+If a process in the above example accesses the state fields concurrently (e.g. by spawning some goroutines), you need to protect that state data from race conditions.
 
-To switch concurrency mode on a process level, you can specify it via `Component`'s `Mode` property:
-
-```go
-// Switching a specific process to sync
-proc := new(SomeProcessor)
-proc.Component.Mode = flow.ComponentModeSync
-
-// Turning a specific process into a pool
-crew := new(SomeProcessor)
-crew.Component.Mode = flow.ComponentModePool
-crew.Component.PoolSize = 8 // 8 workers in the crew
-```
-
-`PoolSize` is required to be from 2 to 255 in Pool mode. If `PoolSize` is 0, then it is switched to Async mode. If `PoolSize` is 1 then it acts like a Sync process.
-
-You can also switch the default mode from Async to Sync for entire network by overwriting `flow.DefaultComponentMode` variable:
-
-```go
-net := NewApp()
-// Switching to Sync by default
-flow.DefaultComponentMode = flow.ComponentModeSync
-// Running the net and all of its processes in Synchronous mode
-flow.RunNet(net)
-```
-
-## Internal state and thread-safety
-
-In GoFlow Event handlers are invoked asynchronously by default and this may lead to race conditions and unexpected program behavior if they modify state fields of the process or access external resources such as disk, console or network.
-
-### State lock
-
-GoFlow provides a built-in mechanism to make state modification thread-safe for asynchronous processes. If a component contains `StateLock` field of `*sync.Mutex` type, GoFlow will automatically lock it before an event handler is called and unlock it after event handler returns. Let's add a `StateLock` to the previous example:
-
-```go
-import "sync"
-
-type StateExample struct {
-	flow.Component
-
-	// ports
-	In1 <-chan Envelope // inport
-	In2 <-chan Stamp    // inport
-	Out chan<- Letter   // outport
-
-	// lock
-	StateLock *sync.Mutex
-
-	// state
-	counter int       // private field
-	buffer  [32]Stamp // private field
-	Status  string    // public field
-}
-
-func (p *StateExample) OnIn2(s Stamp) {
-	// We can safely modify fields here
-	p.buffer = append(p.buffer, s)
-	p.counter++
-}
-```
-
-### Synchronous mode
-
-Instead of adding a mutex you could stop multiple goroutines from modifying internal state of the process or external resources by switching the process into Synchronous mode. In Synchronous mode a process runs in a single goroutine and when a new input arrives the process finishes handling previous one before starting to handle a new input.
-
-To switch a single component instance into Synchronous mode you need to modify Mode property of contained flow.Component:
-
-```go
-printer := new(Printer)
-// Switching the printer to Sync mode so it doesn't race for the output stream
-printer.Component.Mode = flow.ComponentModeSync
-```
-
-You can also switch the entire network into Synchronous mode by modifying the `DefaultComponentMode` variable before running the network:
-
-```go
-net := NewApp()
-// Switching to Sync by default
-flow.DefaultComponentMode = flow.ComponentModeSync
-// Running the net and all of its processes in Synchronous mode
-flow.RunNet(net)
-```
+A typical way to do that is by using a `*sync.Mutex` from the [sync package](https://golang.org/pkg/sync/#Mutex) of the standard library.
